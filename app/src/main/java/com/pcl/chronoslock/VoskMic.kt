@@ -14,156 +14,229 @@ import org.vosk.Recognizer
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.zip.ZipInputStream
 import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Music-safe microphone. Android's SpeechRecognizer takes AUDIO FOCUS, which is what pauses your music every time she
- * listens. This reads the mic directly with AudioRecord (no audio focus at all) and recognises speech offline with Vosk,
- * so music, podcasts and videos keep playing. The small English model (~40 MB) is downloaded once from the app.
+ * PCL's own offline speech recogniser (Vosk). It works on every phone, even ones with no Google speech service
+ * (custom ROMs such as crDroid, some Vivo / Xiaomi / Huawei builds), and it reads the microphone directly, so it never
+ * takes audio focus: music and videos keep playing.
+ *
+ * Several languages can be installed and run together (for example English + Hindi), so a command is understood in
+ * whichever language it was spoken in. Models are downloaded once from alphacephei.com.
  */
 object VoskMic {
     enum class State { MISSING, DOWNLOADING, READY, ERROR }
 
-    private const val MODEL_NAME = "vosk-model-small-en-us-0.15"
-    private const val MODEL_URL = "https://alphacephei.com/vosk/models/$MODEL_NAME.zip"
+    class Lang(val id: String, val label: String, val note: String, val folder: String, val mb: Int)
 
-    val state = MutableStateFlow(State.MISSING)
-    val progress = MutableStateFlow(0f)
-    val message = MutableStateFlow("")
+    val LANGS = listOf(
+        Lang("en-us", "English (US)", "Standard English. Best all-round choice.", "vosk-model-small-en-us-0.15", 40),
+        Lang("en-in", "English (India / Pakistan accent)", "Tuned for South Asian accents.", "vosk-model-small-en-in-0.4", 36),
+        Lang("hi", "Hindi / Urdu (Roman Hindi, Roman Urdu)", "Say commands in Hinglish or Urdu.", "vosk-model-small-hi-0.22", 42),
+        Lang("es", "Spanish (Español)", "Comandos en español.", "vosk-model-small-es-0.42", 39)
+    )
+
+    class Status(val state: State = State.MISSING, val progress: Float = 0f, val message: String = "")
+
+    val status = MutableStateFlow(LANGS.associate { it.id to Status() })
 
     private val main = Handler(Looper.getMainLooper())
-    private var model: Model? = null
+    private val models = HashMap<String, Model>()
 
     class Run { @Volatile var stop = false }
 
-    private fun modelDir(ctx: Context) = File(ctx.filesDir, "vosk/$MODEL_NAME")
-    private fun installed(ctx: Context): Boolean = File(modelDir(ctx), "am").isDirectory && File(modelDir(ctx), "conf").isDirectory
+    fun lang(id: String) = LANGS.firstOrNull { it.id == id }
+    private fun dir(ctx: Context, id: String) = File(ctx.filesDir, "vosk/${lang(id)?.folder ?: id}")
+    private fun installed(ctx: Context, id: String) = File(dir(ctx, id), "am").isDirectory && File(dir(ctx, id), "conf").isDirectory
 
-    fun init(ctx: Context) { if (state.value != State.DOWNLOADING) state.value = if (installed(ctx)) State.READY else State.MISSING }
-    fun ready() = state.value == State.READY
+    private fun set(id: String, s: Status) { main.post { status.value = status.value + (id to s) } }
 
-    /** Downloads and unpacks the speech model. Safe to call again after a failure. */
-    fun download(ctx: Context, onDone: (Boolean) -> Unit) {
-        if (state.value == State.DOWNLOADING) return
+    fun init(ctx: Context) {
+        val cur = status.value
+        status.value = LANGS.associate { l ->
+            val old = cur[l.id]
+            l.id to if (old?.state == State.DOWNLOADING) old else if (installed(ctx, l.id)) Status(State.READY) else Status()
+        }
+    }
+
+    fun readyIds(): List<String> = LANGS.map { it.id }.filter { status.value[it]?.state == State.READY }
+    fun anyReady() = readyIds().isNotEmpty()
+    fun isReady(id: String) = status.value[id]?.state == State.READY
+    fun anyDownloading() = status.value.values.any { it.state == State.DOWNLOADING }
+
+    private fun friendly(t: Throwable): String = when (t) {
+        is UnknownHostException -> "No internet connection"
+        is SocketTimeoutException -> "The connection timed out"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+
+    /** Downloads and unpacks one language. Retries a few times; safe to call again after a failure. */
+    fun download(ctx: Context, id: String, onDone: (Boolean) -> Unit = {}) {
+        val l = lang(id) ?: return
+        if (status.value[id]?.state == State.DOWNLOADING) return
         val app = ctx.applicationContext
-        state.value = State.DOWNLOADING; progress.value = 0f; message.value = "Connecting…"
+        set(id, Status(State.DOWNLOADING, 0f, "Connecting…"))
         Thread {
             var ok = false
-            try {
-                val zip = File(app.cacheDir, "vosk-model.zip")
-                val c = URL(MODEL_URL).openConnection() as HttpURLConnection
-                c.connectTimeout = 20000; c.readTimeout = 30000; c.instanceFollowRedirects = true
-                if (c.responseCode !in 200..299) throw IllegalStateException("Server answered HTTP ${c.responseCode}")
-                val total = c.contentLengthLong.takeIf { it > 0 } ?: 40_000_000L
-                var done = 0L
-                c.inputStream.use { inp -> FileOutputStream(zip).use { out ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = inp.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); done += n
-                        val p = (done.toFloat() / total).coerceIn(0f, 0.9f)
-                        main.post { progress.value = p; message.value = "Downloading… ${done / 1_000_000} MB" }
-                    }
-                } }
-                c.disconnect()
-                main.post { message.value = "Unpacking…"; progress.value = 0.92f }
-                val tmp = File(app.filesDir, "vosk_tmp"); tmp.deleteRecursively(); tmp.mkdirs()
-                val tmpPath = tmp.canonicalPath
-                ZipInputStream(zip.inputStream().buffered()).use { zin ->
-                    while (true) {
-                        val e = zin.nextEntry ?: break
-                        val f = File(tmp, e.name)
-                        if (!f.canonicalPath.startsWith(tmpPath)) continue          // never write outside the folder
-                        if (e.isDirectory) f.mkdirs() else {
-                            f.parentFile?.mkdirs()
-                            FileOutputStream(f).use { zin.copyTo(it) }
-                        }
-                    }
+            var err = ""
+            if (app.filesDir.usableSpace < 250L * 1024 * 1024) err = "Not enough free storage (about 250 MB needed)"
+            else for (attempt in 1..3) {
+                try {
+                    fetch(app, l)
+                    ok = true
+                    break
+                } catch (t: Throwable) {
+                    err = friendly(t)
+                    set(id, Status(State.DOWNLOADING, 0f, "Retrying ($attempt/3)…"))
+                    try { Thread.sleep(2000) } catch (e: InterruptedException) { }
                 }
-                val target = modelDir(app)
-                target.deleteRecursively(); target.parentFile?.mkdirs()
-                if (!File(tmp, MODEL_NAME).renameTo(target)) throw IllegalStateException("Could not install the model")
-                tmp.deleteRecursively(); zip.delete()
-                model = null
-                ok = true
-            } catch (t: Throwable) {
-                main.post { message.value = "Failed: ${t.message ?: t.javaClass.simpleName}" }
             }
             main.post {
-                state.value = if (ok) State.READY else State.ERROR
-                if (ok) { progress.value = 1f; message.value = "Installed" }
+                models.remove(id)
+                status.value = status.value + (id to if (ok) Status(State.READY, 1f, "Installed") else Status(State.ERROR, 0f, "Failed: $err"))
                 onDone(ok)
             }
         }.start()
     }
 
-    fun delete(ctx: Context) {
-        model = null
-        File(ctx.filesDir, "vosk").deleteRecursively()
-        state.value = State.MISSING; message.value = ""; progress.value = 0f
+    private fun fetch(app: Context, l: Lang) {
+        val zip = File(app.cacheDir, "vosk-${l.id}.zip")
+        val c = URL("https://alphacephei.com/vosk/models/${l.folder}.zip").openConnection() as HttpURLConnection
+        c.connectTimeout = 20000; c.readTimeout = 30000; c.instanceFollowRedirects = true
+        if (c.responseCode !in 200..299) throw IllegalStateException("Server answered HTTP ${c.responseCode}")
+        val total = c.contentLengthLong.takeIf { it > 0 } ?: (l.mb * 1_000_000L)
+        var done = 0L
+        c.inputStream.use { inp -> FileOutputStream(zip).use { out ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = inp.read(buf); if (n < 0) break
+                out.write(buf, 0, n); done += n
+                set(l.id, Status(State.DOWNLOADING, (done.toFloat() / total).coerceIn(0f, 0.9f), "Downloading… ${done / 1_000_000} of ${total / 1_000_000} MB"))
+            }
+        } }
+        c.disconnect()
+        set(l.id, Status(State.DOWNLOADING, 0.92f, "Unpacking…"))
+        val tmp = File(app.filesDir, "vosk_tmp_${l.id}"); tmp.deleteRecursively(); tmp.mkdirs()
+        val tmpPath = tmp.canonicalPath
+        ZipInputStream(zip.inputStream().buffered()).use { zin ->
+            while (true) {
+                val e = zin.nextEntry ?: break
+                val f = File(tmp, e.name)
+                if (!f.canonicalPath.startsWith(tmpPath)) continue          // never write outside the folder
+                if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); FileOutputStream(f).use { zin.copyTo(it) } }
+            }
+        }
+        val target = dir(app, l.id)
+        target.deleteRecursively(); target.parentFile?.mkdirs()
+        if (!File(tmp, l.folder).renameTo(target)) throw IllegalStateException("Could not install the model")
+        tmp.deleteRecursively(); zip.delete()
     }
 
-    @Synchronized private fun loadModel(ctx: Context): Model? {
-        model?.let { return it }
-        if (!installed(ctx)) return null
-        return Model(modelDir(ctx).absolutePath).also { model = it }
+    fun delete(ctx: Context, id: String) {
+        models.remove(id)
+        dir(ctx, id).deleteRecursively()
+        set(id, Status())
+    }
+
+    @Synchronized private fun load(ctx: Context, id: String): Model? {
+        models[id]?.let { return it }
+        if (!installed(ctx, id)) return null
+        return try { Model(dir(ctx, id).absolutePath).also { models[id] = it } } catch (t: Throwable) { null }
+    }
+
+    // ---- loudness helpers ----
+    private class Agc { var gain = 1f }
+
+    private fun rms(buf: ByteArray, n: Int): Double {
+        var sum = 0.0
+        var i = 0
+        while (i + 1 < n) { val v = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8); sum += (v * v).toDouble(); i += 2 }
+        return sqrt(sum / (n / 2).coerceAtLeast(1))
+    }
+
+    /** Quiet phone microphones are a top cause of bad recognition. mode: 0 = auto, 1 = off, 2..4 = x2, x4, x6. */
+    private fun boost(buf: ByteArray, n: Int, mode: Int, agc: Agc) {
+        if (mode == 1) return
+        val fixed = when (mode) { 2 -> 2f; 3 -> 4f; 4 -> 6f; else -> 0f }
+        val g: Float
+        if (fixed > 0f) g = fixed
+        else {
+            val r = rms(buf, n)
+            val want = if (r > 120.0) (3000.0 / r).toFloat().coerceIn(1f, 10f) else agc.gain.coerceAtMost(4f)   // hold the gain through silence
+            agc.gain += (want - agc.gain) * 0.25f
+            g = agc.gain
+        }
+        if (g <= 1.02f) return
+        var i = 0
+        while (i + 1 < n) {
+            val v = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)
+            val o = (v * g).toInt().coerceIn(-32768, 32767)
+            buf[i] = (o and 0xFF).toByte(); buf[i + 1] = ((o shr 8) and 0xFF).toByte()
+            i += 2
+        }
     }
 
     /**
-     * Starts listening on a background thread. Callbacks arrive on the main thread. Call [Run.stop] to end it.
-     * Partial and final texts are plain lower-case words.
+     * Starts listening on a background thread with one recogniser per language in [ids]. Callbacks arrive on the main thread.
+     * [source]: 0 auto, 1 raw microphone, 2 voice-recognition microphone. [boostMode]: see [boost].
      */
     @SuppressLint("MissingPermission")
-    fun start(ctx: Context, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onLevel: (Float) -> Unit, onFail: (String) -> Unit): Run {
+    fun start(
+        ctx: Context, ids: List<String>, boostMode: Int, source: Int,
+        onPartial: (String) -> Unit, onFinal: (String) -> Unit, onLevel: (Float) -> Unit, onFail: (String) -> Unit
+    ): Run {
         val run = Run()
         val app = ctx.applicationContext
         Thread {
-            var rec: AudioRecord? = null
-            var r: Recognizer? = null
+            var ar: AudioRecord? = null
+            val recs = ArrayList<Recognizer>()
             try {
-                val m = loadModel(app) ?: throw IllegalStateException("Speech model not installed")
+                for (id in ids) { val m = load(app, id) ?: continue; recs.add(Recognizer(m, 16000f)) }
+                if (recs.isEmpty()) throw IllegalStateException("Speech model not installed")
                 val rate = 16000
                 val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 val size = maxOf(min, 8192)
-                var ar = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
-                if (ar.state != AudioRecord.STATE_INITIALIZED) {
-                    ar.release()
-                    ar = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+                val sources = when (source) {
+                    1 -> listOf(MediaRecorder.AudioSource.MIC)
+                    2 -> listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    else -> listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
                 }
-                rec = ar
-                if (ar.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Microphone unavailable")
-                val rr = Recognizer(m, rate.toFloat())
-                r = rr
-                ar.startRecording()
+                for (src in sources) {
+                    val a = AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+                    if (a.state == AudioRecord.STATE_INITIALIZED) { ar = a; break } else a.release()
+                }
+                val rec = ar ?: throw IllegalStateException("Microphone unavailable")
+                rec.startRecording()
                 val buf = ByteArray(4096)
-                var lastPartial = ""
+                val agc = Agc()
+                val lastPartial = Array(recs.size) { "" }
                 while (!run.stop) {
-                    val n = ar.read(buf, 0, buf.size)
+                    val n = rec.read(buf, 0, buf.size)
                     if (n < 0) throw IllegalStateException("Microphone read error $n")
                     if (n == 0) continue
-                    // loudness for the visualiser
-                    var sum = 0.0
-                    var i = 0
-                    while (i + 1 < n) { val v = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8); sum += (v * v).toDouble(); i += 2 }
-                    val rms = sqrt(sum / (n / 2).coerceAtLeast(1))
-                    val lvl = (((20.0 * log10(rms + 1.0)) - 30.0) / 40.0).toFloat().coerceIn(0f, 1f)
+                    boost(buf, n, boostMode, agc)
+                    val lvl = (((20.0 * log10(rms(buf, n) + 1.0)) - 30.0) / 40.0).toFloat().coerceIn(0f, 1f)
                     main.post { if (!run.stop) onLevel(lvl) }
-                    if (rr.acceptWaveForm(buf, n)) {
-                        val t = JSONObject(rr.result).optString("text")
-                        lastPartial = ""
-                        if (t.isNotBlank()) main.post { if (!run.stop) onFinal(t) }
-                    } else {
-                        val p = JSONObject(rr.partialResult).optString("partial")
-                        if (p.isNotBlank() && p != lastPartial) { lastPartial = p; main.post { if (!run.stop) onPartial(p) } }
+                    for ((k, r) in recs.withIndex()) {
+                        if (r.acceptWaveForm(buf, n)) {
+                            val t = JSONObject(r.result).optString("text")
+                            lastPartial[k] = ""
+                            if (t.isNotBlank()) main.post { if (!run.stop) onFinal(t) }
+                        } else {
+                            val p = JSONObject(r.partialResult).optString("partial")
+                            if (p.isNotBlank() && p != lastPartial[k]) { lastPartial[k] = p; main.post { if (!run.stop) onPartial(p) } }
+                        }
                     }
                 }
             } catch (t: Throwable) {
                 if (!run.stop) main.post { onFail(t.message ?: t.javaClass.simpleName) }
             } finally {
-                runCatching { rec?.stop() }; runCatching { rec?.release() }; runCatching { r?.close() }
+                runCatching { ar?.stop() }; runCatching { ar?.release() }; recs.forEach { runCatching { it.close() } }
             }
         }.start()
         return run

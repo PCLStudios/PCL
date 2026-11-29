@@ -82,6 +82,14 @@ object ChronosEngine {
     val persona = MutableStateFlow("")             // user's own persona text; blank = automatic (uses the chatbot's name)
     val voskOn = MutableStateFlow(true)            // use the music-safe offline mic when it is installed
     val hideVoskCard = MutableStateFlow(false)
+    val voskLangs = MutableStateFlow(setOf("en-us"))      // offline voice languages switched on
+    val micBoost = MutableStateFlow(0)                     // 0 auto, 1 off, 2..4 = x2 x4 x6
+    val micSource = MutableStateFlow(0)                    // 0 auto, 1 raw mic, 2 voice-recognition mic
+    val voiceLang = MutableStateFlow("auto")               // Google recogniser language / accent
+    val multiLang = MutableStateFlow(true)                 // understand Roman Urdu / Roman Hindi / Spanish commands
+    private var googleBroken = false
+    private var voiceAuto = 0
+    private var voskFails = 0
     val showIntro = MutableStateFlow(false)        // first-launch welcome
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var voskRun: VoskMic.Run? = null
@@ -138,8 +146,9 @@ object ChronosEngine {
         prefs = ctx!!.getSharedPreferences("pcl", Context.MODE_PRIVATE)
         loadPrefs()
         Credits.announce()
+        main.postDelayed({ ensureVoice() }, 4000)
         VoskMic.init(ctx!!)
-        showIntro.value = !prefs.getBoolean("intro_done", false)
+        showIntro.value = !prefs.getBoolean("setup_v12", false)
         // programs that run when these switch on/off
         locked.drop(1).onEach { c -> ctx?.let { Flows.runSlot(it, if (c) "lock_on" else "lock_off") } }.launchIn(scope)
         thirdEye.drop(1).onEach { c -> ctx?.let { Flows.runSlot(it, if (c) "eye_on" else "eye_off") } }.launchIn(scope)
@@ -158,6 +167,15 @@ object ChronosEngine {
         whisper.value = prefs.getBoolean("whisper", false)
         alwaysOn.value = prefs.getBoolean("alwaysOn", false)
         hideVoskCard.value = prefs.getBoolean("hideVoskCard", false)
+        val region = Locale.getDefault().country.uppercase(Locale.US)
+        val southAsia = region in setOf("IN", "PK", "BD", "LK", "NP")
+        voskLangs.value = (prefs.getString("voskLangs", null) ?: if (southAsia) "en-in" else "en-us").split(",")
+            .filter { it.isNotBlank() && VoskMic.lang(it) != null }.toSet().ifEmpty { setOf("en-us") }
+        micBoost.value = prefs.getInt("micBoost", 0)
+        micSource.value = prefs.getInt("micSource", 0)
+        voiceLang.value = prefs.getString("voiceLang", "auto") ?: "auto"
+        multiLang.value = prefs.getBoolean("multiLang", true)
+        Lang.enabled = multiLang.value
         keepMusic.value = prefs.getBoolean("keepMusic", true)
         voskOn.value = prefs.getBoolean("voskOn", true)
         Flows.init(prefs)
@@ -176,7 +194,8 @@ object ChronosEngine {
         }.getOrDefault(emptyList())
     }
 
-    fun introDone() { showIntro.value = false; prefs.edit().putBoolean("intro_done", true).apply() }
+    fun introDone() { showIntro.value = false; prefs.edit().putBoolean("setup_v12", true).putBoolean("intro_done", true).apply(); ensureVoice() }
+    fun reopenSetup() { showIntro.value = true }
 
     /** Settings as JSON text (the API key is left out on purpose so a shared backup never leaks it). */
     fun exportSettings(): String {
@@ -271,9 +290,69 @@ object ChronosEngine {
         voskOn.value = on; prefs.edit().putBoolean("voskOn", on).apply(); voskBroken = false
         if (running && !speaking && !thinking) restartSoon(100)
     }
-    /** Downloads the offline speech model for the music-safe mic, then switches it on. */
-    fun downloadVosk() { ctx?.let { c -> VoskMic.download(c) { ok -> if (ok) setVoskOn(true) } } }
-    fun deleteVosk() { destroyRecognizer(); ctx?.let { VoskMic.delete(it) }; if (running && !speaking && !thinking) restartSoon(100) }
+    // ---- offline voice (Vosk): works on every phone, in several languages ----
+    fun googleAvailable(): Boolean = ctx?.let { SpeechRecognizer.isRecognitionAvailable(it) } ?: false
+
+    fun setVoskLangs(s: Set<String>) {
+        val v = s.filter { VoskMic.lang(it) != null }.toSet().ifEmpty { setOf("en-us") }
+        voskLangs.value = v; prefs.edit().putString("voskLangs", v.joinToString(",")).apply()
+        if (running && !speaking && !thinking) restartSoon(100)
+    }
+    fun toggleVoskLang(id: String) { setVoskLangs(if (id in voskLangs.value) voskLangs.value - id else voskLangs.value + id) }
+
+    /** Downloads one offline voice language, switches it on when done. */
+    fun installVoice(id: String) {
+        val c = ctx ?: return
+        VoskMic.download(c, id) { ok ->
+            if (ok) {
+                voskBroken = false; googleBroken = false
+                voskOn.value = true; prefs.edit().putBoolean("voskOn", true).apply()
+                setVoskLangs(voskLangs.value + id)
+            }
+        }
+    }
+    fun downloadVosk() { installVoice(voskLangs.value.first()) }
+    fun removeVoice(id: String) {
+        destroyRecognizer(); ctx?.let { VoskMic.delete(it, id) }
+        setVoskLangs(voskLangs.value - id)
+    }
+    fun deleteVosk() { VoskMic.readyIds().forEach { removeVoice(it) } }
+
+    /** On phones with no Google speech service (custom ROMs, some Vivo/Xiaomi builds) fetch the offline voice automatically. */
+    fun ensureVoice() {
+        if (ctx == null || VoskMic.anyReady() || VoskMic.anyDownloading()) return
+        if (googleAvailable() && !googleBroken) return
+        if (voiceAuto++ >= 2) return
+        if (!isOnline()) { lastHeard.value = "Connect to the internet once so PCL can download its offline voice"; return }
+        lastHeard.value = "No speech service on this phone: downloading PCL's offline voice…"
+        installVoice(voskLangs.value.first())
+    }
+
+    private fun activeVoiceIds(): List<String> {
+        val on = VoskMic.LANGS.map { it.id }.filter { it in voskLangs.value && VoskMic.isReady(it) }
+        return (if (on.isEmpty()) VoskMic.readyIds().take(1) else on).take(3)
+    }
+
+    fun setMicBoost(i: Int) { micBoost.value = i; prefs.edit().putInt("micBoost", i).apply(); if (running && !speaking && !thinking) restartSoon(100) }
+    fun setMicSource(i: Int) { micSource.value = i; prefs.edit().putInt("micSource", i).apply(); if (running && !speaking && !thinking) restartSoon(100) }
+    fun setVoiceLang(t: String) { voiceLang.value = t; prefs.edit().putString("voiceLang", t).apply(); if (running && !speaking && !thinking) restartSoon(100) }
+    fun setMultiLang(on: Boolean) { multiLang.value = on; Lang.enabled = on; prefs.edit().putBoolean("multiLang", on).apply() }
+
+    /** Language tag handed to Google's recogniser: the user's choice, or a sensible one for the phone's region. */
+    private fun googleLangTag(): String {
+        val v = voiceLang.value
+        if (v != "auto") return v
+        val loc = Locale.getDefault()
+        return when {
+            loc.language == "hi" -> "hi-IN"
+            loc.language == "ur" -> "ur-PK"
+            loc.language == "es" -> "es-ES"
+            loc.country.uppercase(Locale.US) in setOf("IN", "PK", "BD", "LK", "NP") -> "en-IN"
+            loc.country.uppercase(Locale.US) == "GB" -> "en-GB"
+            loc.country.uppercase(Locale.US) == "AU" -> "en-AU"
+            else -> "en-US"
+        }
+    }
     /** The system-prompt the chatbot actually receives. */
     fun effectivePersona(): String = ThirdEyeAI.buildPersona(Names.eye, persona.value)
 
@@ -536,13 +615,19 @@ object ChronosEngine {
             val end = Wake.find(toks, whisper.value)
             if (end >= 0) {
                 val body = toks.drop(end + 1).joinToString(" ")
-                return if (body.isBlank()) Act.Wake else Act.Run(Commands.match(body), body)
+                if (body.isBlank()) return Act.Wake
+                val direct = Commands.match(body)
+                if (direct != null) return Act.Run(direct, body)
+                val en = Lang.toEnglish(body)
+                val translated = if (en != null) Commands.match(en) else null
+                return if (translated != null) Act.Run(translated, en!!) else Act.Run(null, body)
             }
         }
         if (!locked.value) return null                                  // not engaged: ignore everything
         // exact match first; if the recogniser garbled a word ("combot", "quantam"), try again with the nearest known words
         val pick = alts.firstOrNull { Commands.match(it) != null }
             ?: alts.mapNotNull { Commands.correct(it) }.firstOrNull { Commands.match(it) != null }
+            ?: alts.mapNotNull { Lang.toEnglish(it) }.firstOrNull { Commands.match(it) != null }   // Roman Urdu / Hindi / Spanish
             ?: return null
         if (pick.split(" ").size > MAX_WORDS && !Commands.openEnded(pick)) return null
         return Act.Run(Commands.match(pick), pick)
@@ -621,7 +706,15 @@ object ChronosEngine {
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> restartSoon(1200)
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> { offlineMissing = true; restartSoon(300) }
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> { onlineBroken = true; restartSoon(1500) }
-                else -> restartSoon((200L * errorStreak).coerceAtMost(3000L))   // back off so a broken recogniser can't spin
+                else -> {
+                    // Google's speech service keeps failing on this phone: switch to PCL's own offline voice
+                    if (errorStreak >= 5 && !googleBroken) {
+                        googleBroken = true
+                        lastHeard.value = "Google speech keeps failing here: switching to PCL's offline voice"
+                        if (!VoskMic.anyReady()) ensureVoice()
+                    }
+                    restartSoon((200L * errorStreak).coerceAtMost(3000L))   // back off so a broken recogniser can't spin
+                }
             }
         }
         override fun onReadyForSpeech(p: Bundle?) {}
@@ -643,26 +736,34 @@ object ChronosEngine {
         }
         destroyRecognizer()
         handled = false
-        if (voskOn.value && VoskMic.ready() && !voskBroken && !thirdEye.value && !whisper.value) {
-            // Music-safe path: reads the mic directly (no audio focus), so music keeps playing
+        val gOk = SpeechRecognizer.isRecognitionAvailable(c)
+        val ids = activeVoiceIds()
+        // PCL's own offline voice is used: normally (it keeps music playing), whenever Google's service is missing or broken,
+        // and for whisper / chatbot only if Google is not usable
+        val useVosk = (voskOn.value || !gOk || googleBroken) && ids.isNotEmpty() && (!voskBroken || !gOk || googleBroken) &&
+            ((!thirdEye.value && !whisper.value) || !gOk || googleBroken)
+        if (useVosk) {
+            // reads the mic directly (no audio focus), so music keeps playing
             val vid = ++session
             phase.value = Phase.LISTENING
             main.removeCallbacks(watchdog)
-            voskRun = VoskMic.start(c,
-                onPartial = { t -> if (vid == session) process(listOf(t), false) },
-                onFinal = { t -> if (vid == session) process(listOf(t), true) },
+            voskRun = VoskMic.start(c, ids, micBoost.value, micSource.value,
+                onPartial = { t -> if (vid == session) { voskFails = 0; process(listOf(t), false) } },
+                onFinal = { t -> if (vid == session) { voskFails = 0; process(listOf(t), true) } },
                 onLevel = { l -> if (vid == session) level.value = l },
                 onFail = { msg ->
                     if (vid == session) {
-                        voskBroken = true                                  // fall back to the normal recogniser
-                        lastHeard.value = "Music-safe mic failed: $msg"
-                        restartSoon(200)
+                        voskFails++
+                        if (gOk && voskFails >= 3) voskBroken = true        // fall back to Google's recogniser when it exists
+                        lastHeard.value = "Offline voice error: $msg"
+                        restartSoon((400L * voskFails).coerceAtMost(4000L))
                     }
                 })
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(c)) {
-            lastHeard.value = "No speech recogniser. Install Speech Services by Google"; phase.value = Phase.STANDBY; return
+        if (!gOk) {
+            lastHeard.value = "This phone has no speech service. Open Voice and install PCL's offline voice (about 40 MB)."
+            phase.value = Phase.STANDBY; ensureVoice(); return
         }
         val eye = thirdEye.value
         val w = whisper.value
@@ -670,7 +771,11 @@ object ChronosEngine {
         val online = (w || eye || offlineMissing) && !onlineBroken
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            val tag = googleLangTag()
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+            if (multiLang.value) putStringArrayListExtra("android.speech.extra.ADDITIONAL_LANGUAGES",
+                arrayListOf("hi-IN", "ur-PK", "es-ES", "en-IN", "en-US").filter { it != tag }.let { ArrayList(it) })
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)           // alternatives: wake word is matched against all of them
             if (Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,

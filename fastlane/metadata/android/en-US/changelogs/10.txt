@@ -1,0 +1,6 @@
+Offline voice now works on every phone, even without Google speech service. Install English, India/Pakistan English, Hindi/Urdu or Spanish, and run two at once.
+Understands Roman Urdu, Roman Hindi and Spanish commands.
+Better recognition on quiet mics: auto boost, mic source, accent choice.
+New setup wizard with skip buttons.
+Update prompt and notification when a new version is out.
+Default widgets: Mode 1, Mode 2, Whisper, Chatbot.

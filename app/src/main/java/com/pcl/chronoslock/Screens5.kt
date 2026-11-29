@@ -137,7 +137,19 @@ fun GuideScreen() {
             Body("Leaked a key by accident? Go back to the provider's website, delete that key and make a new one. It takes a minute.")
         }
 
-        Fold("5 · KEEP MUSIC PLAYING WHILE SHE LISTENS", C.Green) {
+        Fold("0 · RUN THE SETUP AGAIN", C.Cyan) {
+            Body("The setup walks you through the microphone, PCL's offline voice (any language), display over other apps and background running. Every step has a skip button.")
+            Row(Modifier.padding(vertical = 6.dp)) { PillButton("RUN SETUP", C.Cyan, filled = true) { ChronosEngine.reopenSetup() } }
+        }
+
+        Fold("5 · VOICE, LANGUAGES AND ACCENTS", C.Green) {
+            Body("PCL has its own offline voice that works on every phone, even ones with no Google speech service. Open VOICE in the menu, install a language, and you can also install a second one (English plus Hindi, for example) so she listens for both.")
+            Body("Say commands in Roman Urdu, Roman Hindi or Spanish and PCL understands: “time batao”, “torch jalao”, “gaana chalao”, “volume kam karo”, “enciende la linterna”.")
+            Body("If she mishears you often, try VOICE > MIC TUNING: RAW MIC and a higher boost help on phones with quiet or heavily filtered microphones, and pick the English accent closest to yours.")
+            Row(Modifier.padding(vertical = 6.dp)) { PillButton("GO TO VOICE", C.Green) { ChronosEngine.tab.value = Screen.VOICE } }
+        }
+
+        Fold("5b · KEEP MUSIC PLAYING WHILE SHE LISTENS", C.Green) {
             Body("Android normally pauses your music whenever a voice assistant listens. PCL fixes this with a music-safe microphone that does not touch your music at all.")
             StepLine(1, "Open VOICE in the menu.")
             StepLine(2, "Under MUSIC-SAFE MIC (or on the Home card) tap DOWNLOAD (about 40 MB, use Wi-Fi). It installs itself and switches on.")

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,8 +44,11 @@ fun FlowsScreen() {
             Spacer(Modifier.height(6.dp))
             Text2("Tip: PLAY SONG uses Android's “play from search”, which Spotify and YouTube Music understand. If your player ignores it, use OPEN APP then MEDIA KEY play. Several lines in a box = she picks one at random.", C.Dim, 11, mono = false)
         }
-        if (!Launcher.canOpenInBackground(LocalContext.current)) {
-            val ctx = LocalContext.current
+        val overlayCtx = LocalContext.current
+        var overlayOk by remember { mutableStateOf(Launcher.canOpenInBackground(overlayCtx)) }
+        LaunchedEffect(Unit) { while (true) { overlayOk = Launcher.canOpenInBackground(overlayCtx); kotlinx.coroutines.delay(800) } }
+        if (!overlayOk) {
+            val ctx = overlayCtx
             Spacer(Modifier.height(10.dp))
             Panel(accent = C.Amber) {
                 Text2("TO RUN PROGRAMS WHILE OTHER APPS ARE OPEN", C.Amber, 11, bold = true, spacing = 1)

@@ -131,26 +131,35 @@ fun HomeScreen() {
         }
 
         // ---- music-safe mic prompt (the fix for media being paused) ----
-        val vst by VoskMic.state.collectAsState()
-        val vprog by VoskMic.progress.collectAsState()
-        val vmsg by VoskMic.message.collectAsState()
+        val vstat by VoskMic.status.collectAsState()
         val hideCard by ChronosEngine.hideVoskCard.collectAsState()
-        if (vst != VoskMic.State.READY && !hideCard) {
+        val voiceReady = vstat.values.any { it.state == VoskMic.State.READY }
+        val voiceBusy = vstat.values.any { it.state == VoskMic.State.DOWNLOADING }
+        val noGoogle = !ChronosEngine.googleAvailable()
+        if (!voiceReady && (!hideCard || noGoogle)) {
+            val main = vstat["en-us"] ?: vstat.values.firstOrNull { it.state == VoskMic.State.DOWNLOADING } ?: VoskMic.Status()
+            val busy = vstat.values.firstOrNull { it.state == VoskMic.State.DOWNLOADING }
+            val err = vstat.values.firstOrNull { it.state == VoskMic.State.ERROR }
             Box(Modifier.padding(top = 14.dp).appear(2)) {
-                Panel(accent = C.Amber) {
-                    Text2("MUSIC OR VIDEOS STOPPING?", C.Amber, 12, bold = true, spacing = 2)
+                Panel(accent = if (noGoogle) C.Red else C.Amber) {
+                    Text2(if (noGoogle) "NO SPEECH SERVICE ON THIS PHONE" else "MUSIC OR VIDEOS STOPPING?", if (noGoogle) C.Red else C.Amber, 12, bold = true, spacing = 2)
                     Spacer(Modifier.height(4.dp))
-                    Text2("Android pauses your media every time a voice assistant listens. Install the music-safe mic once (about 40 MB, works offline) and PCL never touches your music again.", C.Soft, 12, mono = false)
+                    Text2(
+                        if (noGoogle) "PCL needs its own offline voice to hear you here. Install it once (about 40 MB, use Wi-Fi). It also understands Hindi, Urdu and Spanish."
+                        else "Android pauses your media every time a voice assistant listens. Install PCL's offline voice once (about 40 MB) and it never touches your music again.",
+                        C.Soft, 12, mono = false
+                    )
                     Spacer(Modifier.height(8.dp))
-                    if (vst == VoskMic.State.DOWNLOADING) {
-                        Text2(vmsg, C.Amber, 12)
+                    if (voiceBusy && busy != null) {
+                        Text2(busy.message, C.Amber, 12)
                         Spacer(Modifier.height(6.dp))
-                        androidx.compose.material3.LinearProgressIndicator(progress = { vprog }, modifier = Modifier.fillMaxWidth(), color = C.Amber, trackColor = C.Dim)
+                        androidx.compose.material3.LinearProgressIndicator(progress = { busy.progress }, modifier = Modifier.fillMaxWidth(), color = C.Amber, trackColor = C.Dim)
                     } else {
-                        if (vst == VoskMic.State.ERROR && vmsg.isNotBlank()) { Text2(vmsg, C.Red, 12, mono = false); Spacer(Modifier.height(6.dp)) }
+                        if (err != null) { Text2(err.message, C.Red, 12, mono = false); Spacer(Modifier.height(6.dp)) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillButton(if (vst == VoskMic.State.ERROR) "RETRY" else "INSTALL (USE WI-FI)", C.Amber, filled = true, modifier = Modifier.weight(1f)) { ChronosEngine.downloadVosk() }
-                            PillButton("HIDE", C.Soft) { ChronosEngine.hideVoskCard() }
+                            PillButton(if (err != null) "RETRY" else "INSTALL (USE WI-FI)", C.Amber, filled = true, modifier = Modifier.weight(1f)) { ChronosEngine.downloadVosk() }
+                            PillButton("LANGUAGES", C.Soft) { ChronosEngine.tab.value = Screen.VOICE }
+                            if (!noGoogle) PillButton("HIDE", C.Soft) { ChronosEngine.hideVoskCard() }
                         }
                     }
                 }

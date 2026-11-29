@@ -102,7 +102,7 @@ fun VoiceScreen() {
         }
 
         Spacer(Modifier.height(10.dp))
-        MusicSafePanel()
+        VoicePanels()
         Spacer(Modifier.height(10.dp))
         Panel(accent = if (keepMusic) C.Green else C.Line) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -266,45 +266,8 @@ fun SystemScreen() {
         SectionLabel("RESET")
         PillButton("DEACTIVATE EVERYTHING", C.Red, modifier = Modifier.fillMaxWidth()) { ChronosEngine.allOff() }
         Spacer(Modifier.height(16.dp))
-        Text2("PCL v1.1.0 · ${Commands.all.size} commands", C.Dim, 11)
+        Text2("PCL v1.2.0 · ${Commands.all.size} commands", C.Dim, 11)
         Spacer(Modifier.height(24.dp))
     }
 }
 
-
-@Composable
-private fun MusicSafePanel() {
-    val ctx = LocalContext.current
-    val st by VoskMic.state.collectAsState()
-    val prog by VoskMic.progress.collectAsState()
-    val msg by VoskMic.message.collectAsState()
-    val on by ChronosEngine.voskOn.collectAsState()
-    val ready = st == VoskMic.State.READY
-    Panel(accent = if (ready && on) C.Green else C.Line) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text2("MUSIC-SAFE MIC", if (ready && on) C.Green else C.Text, 14, bold = true, spacing = 1)
-                Spacer(Modifier.height(4.dp))
-                Text2("The real fix for music stopping. Reads the microphone without touching your music, so songs, podcasts and videos keep playing while she listens. Works offline.", C.Soft, 12, mono = false)
-            }
-            if (ready) { Spacer(Modifier.padding(6.dp)); Chip(if (on) "ON" else "OFF", on, C.Green) { ChronosEngine.setVoskOn(!on) } }
-        }
-        Spacer(Modifier.height(8.dp))
-        when (st) {
-            VoskMic.State.MISSING, VoskMic.State.ERROR -> {
-                if (st == VoskMic.State.ERROR && msg.isNotBlank()) { Text2(msg, C.Red, 12, mono = false); Spacer(Modifier.height(6.dp)) }
-                PillButton(if (st == VoskMic.State.ERROR) "RETRY DOWNLOAD" else "DOWNLOAD (ABOUT 40 MB, USE WI-FI)", C.Green, filled = true, modifier = Modifier.fillMaxWidth()) { ChronosEngine.downloadVosk() }
-            }
-            VoskMic.State.DOWNLOADING -> {
-                Text2(msg, C.Amber, 12)
-                Spacer(Modifier.height(6.dp))
-                androidx.compose.material3.LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth(), color = C.Green, trackColor = C.Dim)
-            }
-            VoskMic.State.READY -> {
-                Text2(if (on) "● Active. Whisper mode and the chatbot still use Google's recogniser for accuracy." else "Installed but switched off.", C.Soft, 12, mono = false)
-                Spacer(Modifier.height(6.dp))
-                PillButton("REMOVE DOWNLOAD", C.Red, modifier = Modifier.fillMaxWidth()) { ChronosEngine.deleteVosk() }
-            }
-        }
-    }
-}

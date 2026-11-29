@@ -46,6 +46,7 @@ class ChronosService : Service() {
         }
         ChronosEngine.init(this)
         ChronosEngine.start()
+        Updater.startBackgroundChecks(this)
         return START_STICKY
     }
 

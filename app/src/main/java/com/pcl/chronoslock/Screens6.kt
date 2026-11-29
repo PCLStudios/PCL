@@ -79,7 +79,7 @@ fun AboutScreen() {
                 }
             })
             Spacer(Modifier.height(4.dp))
-            Text2("v1.1.0 · ${Commands.all.size} commands", C.Dim, 11)
+            Text2("v1.2.0 · ${Commands.all.size} commands", C.Dim, 11)
             if (hint.isNotBlank()) { Spacer(Modifier.height(4.dp)); Text2(hint, C.Amber, 11, mono = false) }
             Spacer(Modifier.height(8.dp))
             Text2("A voice-first assistant for your phone: say “Chronos Lock”, run commands and automations, keep your music playing and talk to an A.I. chatbot you can rename. No account, no sign-up, open source.", C.Soft, 13, mono = false)

@@ -4,6 +4,11 @@ Project: Android app (Kotlin, Jetpack Compose, minSdk 26, compileSdk 34). Packag
 User's goal: always-listening voice assistant "Chronos Lock" with combat/quantum modes, many voice commands, whisper
 understanding, fuzzy wake word, session-style locking, an online chatbot ("Third Eye"), and a nicer side-panel UI.
 
+## v1.2.0
+- VoskMic.kt is multi-language (en-us, en-in, hi, es), auto-gain, mic source choice, retrying downloads. Engine picks Vosk when Google speech is missing/broken (ensureVoice() auto-installs).
+- Lang.kt maps Roman Urdu / Roman Hindi / Hindi+Urdu script / Spanish phrases to English commands (fallback only). Setup.kt = first-run wizard (pref setup_v12).
+- Updater.kt: GitHub latest-release check on app open + every 6h in ChronosService; notification once per version; skip pref upd_skip.
+
 ## F-Droid / foss build
 - `-Pfoss` selects src/foss (ad-free stubs of Ads.kt/Pass), the clean main manifest, and skips app/ads.gradle.kts. Default build uses src/full + src/full/AndroidManifest.xml (AdMob).
 - gradlew + wrapper jar (8.7) committed for F-Droid. fastlane metadata in fastlane/metadata/android/en-US; draft recipe metadata-fdroid/com.pcl.chronoslock.yml.

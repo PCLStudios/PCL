@@ -55,7 +55,7 @@ class WDef(val id: String, val glyph: String, val title: () -> String, val about
 class WState(val sub: String, val active: Boolean, val accent: Color)
 
 object HomeLayout {
-    val DEFAULT = listOf("lock", "torch", "combat", "quantum", "whisper", "eye")
+    val DEFAULT = listOf("combat", "quantum", "whisper", "eye")
     val ids = mutableStateListOf<String>()
     var editing by mutableStateOf(false)
     private var prefs: SharedPreferences? = null
@@ -84,11 +84,11 @@ object HomeLayout {
 
 object Widgets {
     val ALL = listOf(
-        WDef("lock", "◎", { "CHRONOS LOCK" }, "Activate or deactivate Chronos Lock with one tap, like the big button."),
         WDef("combat", "◆", { Names.combat.uppercase(Locale.US) }, "Turns mode 1 on or off and runs its PROGRAM."),
         WDef("quantum", "★", { Names.quantum.uppercase(Locale.US) }, "Turns mode 2 on or off and runs its PROGRAM."),
         WDef("whisper", "◌", { "WHISPER" }, "Listen harder for quiet speech."),
         WDef("eye", "◉", { Names.eye.uppercase(Locale.US) }, "Open or close the online chatbot."),
+        WDef("lock", "◎", { "CHRONOS LOCK" }, "Activate or deactivate Chronos Lock with one tap, like the big button."),
         WDef("torch", "☼", { "FLASHLIGHT" }, "Phone flashlight."),
         WDef("play", "▶", { "PLAY / PAUSE" }, "Play or pause the current music."),
         WDef("next", "»", { "NEXT SONG" }, "Skip to the next track."),
